@@ -1,6 +1,5 @@
 package io.kestra.plugin.prometheus;
 
-import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.SocketTimeoutException;
@@ -11,6 +10,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+
+import javax.net.ssl.SSLHandshakeException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,7 +28,6 @@ import io.kestra.core.http.client.configurations.TimeoutConfiguration;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.common.FetchType;
-import io.kestra.core.runners.RunContext;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.serializers.FileSerde;
 
@@ -82,14 +82,14 @@ public class ScrapeTest {
             other +Inf
             negative -Inf
             """);
-        RunContext context = runContextFactory.of();
-        Scrape.Output output = task().build().run(context);
+        var context = runContextFactory.of();
+        var output = task().build().run(context);
         assertEquals(10, output.getCount());
         assertNotNull(output.getUri());
         assertNull(output.getSamples());
         assertNull(output.getSample());
-        List<Object> records = new ArrayList<>();
-        try (InputStream input = context.storage().getFile(output.getUri())) {
+        var records = new ArrayList<Object>();
+        try (var input = context.storage().getFile(output.getUri())) {
             FileSerde.read(input, records::add);
         }
         assertEquals(10, records.size());
@@ -111,16 +111,16 @@ public class ScrapeTest {
     @Test
     void fetchModesAndPrefixReturnExpectedRecords() throws Exception {
         respond("skip 1\nkeep_a{label=\"a\\\"b\"} 2\nkeep_b 3\n");
-        Scrape.Output fetched = task().fetchType(Property.ofValue(FetchType.FETCH)).namePrefix(Property.ofValue("keep_")).build().run(runContextFactory.of());
+        var fetched = task().fetchType(Property.ofValue(FetchType.FETCH)).namePrefix(Property.ofValue("keep_")).build().run(runContextFactory.of());
         assertEquals(2, fetched.getCount());
         assertEquals(List.of("keep_a", "keep_b"), fetched.getSamples().stream().map(row -> row.get("name")).toList());
         assertEquals(Map.of("label", "a\"b"), fetched.getSamples().getFirst().get("labels"));
         assertNull(fetched.getUri());
-        Scrape.Output first = task().fetchType(Property.ofValue(FetchType.FETCH_ONE)).namePrefix(Property.ofValue("keep_")).build().run(runContextFactory.of());
+        var first = task().fetchType(Property.ofValue(FetchType.FETCH_ONE)).namePrefix(Property.ofValue("keep_")).build().run(runContextFactory.of());
         assertEquals(2, first.getCount());
         assertEquals("keep_a", first.getSample().get("name"));
         assertNull(first.getSamples());
-        Scrape.Output empty = task().fetchType(Property.ofValue(FetchType.FETCH)).namePrefix(Property.ofValue("missing_")).build().run(runContextFactory.of());
+        var empty = task().fetchType(Property.ofValue(FetchType.FETCH)).namePrefix(Property.ofValue("missing_")).build().run(runContextFactory.of());
         assertEquals(0, empty.getCount());
         assertTrue(empty.getSamples().isEmpty());
     }
@@ -134,6 +134,17 @@ public class ScrapeTest {
         server.verify(getRequestedFor(urlEqualTo("/metrics")).withHeader("Authorization", equalTo("Bearer test-token")));
         task().headers(Property.ofValue(Map.of("Authorization", "Bearer header-token", "X-Custom", "custom"))).build().run(runContextFactory.of());
         server.verify(getRequestedFor(urlEqualTo("/metrics")).withHeader("Authorization", equalTo("Bearer header-token")).withHeader("X-Custom", equalTo("custom")));
+    }
+
+    @Test
+    void preservesEndpointAuthenticationWhenOptionsAreSet() throws Exception {
+        respond("m 1\n");
+        var configuration = HttpConfiguration.builder().build();
+        task().options(configuration).build().run(runContextFactory.of());
+        server.verify(getRequestedFor(urlEqualTo("/metrics")).withHeader("Authorization", absent()));
+        server.resetRequests();
+        task().options(configuration).bearerToken(Property.ofValue("test-token")).build().run(runContextFactory.of());
+        server.verify(getRequestedFor(urlEqualTo("/metrics")).withHeader("Authorization", equalTo("Bearer test-token")));
     }
 
     @Test
@@ -187,8 +198,9 @@ public class ScrapeTest {
             httpsServer.stubFor(get(urlEqualTo("/metrics")).willReturn(ok("m 1\n")));
             var httpsTask = Scrape.builder().url(Property.ofValue("https://localhost:" + httpsServer.httpsPort() + "/metrics"));
             var secure = HttpConfiguration.builder().ssl(SslOptions.builder().insecureTrustAllCertificates(Property.ofValue(false)).build()).build();
-            assertThrows(Exception.class, () -> httpsTask.options(secure).build().run(runContextFactory.of()));
-            var insecure = secure.toBuilder().ssl(SslOptions.builder().insecureTrustAllCertificates(Property.ofValue(true)).build()).build();
+            var failure = assertThrows(Exception.class, () -> httpsTask.options(secure).build().run(runContextFactory.of()));
+            assertTrue(hasCause(failure, SSLHandshakeException.class), messages(failure));
+            var insecure = HttpConfiguration.builder().ssl(SslOptions.builder().insecureTrustAllCertificates(Property.ofValue(true)).build()).build();
             assertEquals(1, httpsTask.options(insecure).build().run(runContextFactory.of()).getCount());
             httpsServer.verify(1, getRequestedFor(urlEqualTo("/metrics")));
         } finally {
@@ -198,7 +210,7 @@ public class ScrapeTest {
 
     @Test
     void rejectsInvalidOptionsBeforeMakingRequest() {
-        for (Scrape invalid : List.of(
+        for (var invalid : List.of(
             task().options(
                 HttpConfiguration.builder()
                     .auth(BasicAuthConfiguration.builder().username(Property.ofValue("user")).password(Property.ofValue("pass")).build())
@@ -294,14 +306,14 @@ public class ScrapeTest {
     @Test
     void storesEmptyMatchingResult() throws Exception {
         respond("m 1\n");
-        RunContext context = runContextFactory.of();
-        Scrape.Output output = task().namePrefix(Property.ofValue("missing_")).build().run(context);
+        var context = runContextFactory.of();
+        var output = task().namePrefix(Property.ofValue("missing_")).build().run(context);
         assertEquals(0, output.getCount());
         assertNotNull(output.getUri());
         assertNull(output.getSamples());
         assertNull(output.getSample());
-        List<Object> records = new ArrayList<>();
-        try (InputStream input = context.storage().getFile(output.getUri())) {
+        var records = new ArrayList<Object>();
+        try (var input = context.storage().getFile(output.getUri())) {
             FileSerde.read(input, records::add);
         }
         assertTrue(records.isEmpty());
@@ -320,20 +332,20 @@ public class ScrapeTest {
 
     @Test
     void boundsRepeatedHelpInFetchButNotUnemittedFetchOneRows() throws Exception {
-        StringBuilder body = new StringBuilder("# HELP m ").append("a".repeat(512 * 1024)).append('\n');
-        for (int i = 0; i < 129; i++) {
+        var body = new StringBuilder("# HELP m ").append("a".repeat(512 * 1024)).append('\n');
+        for (var i = 0; i < 129; i++) {
             body.append("m{id=\"").append(i).append("\"} 1\n");
         }
         respond(body.toString());
         var failure = assertThrows(Exception.class, () -> task().fetchType(Property.ofValue(FetchType.FETCH)).build().run(runContextFactory.of()));
         assertTrue(messages(failure).contains("repeated HELP text"));
-        Scrape.Output first = task().fetchType(Property.ofValue(FetchType.FETCH_ONE)).build().run(runContextFactory.of());
+        var first = task().fetchType(Property.ofValue(FetchType.FETCH_ONE)).build().run(runContextFactory.of());
         assertEquals(129, first.getCount());
         assertEquals("m", first.getSample().get("name"));
     }
 
     private static boolean hasCause(Throwable throwable, Class<? extends Throwable> type) {
-        for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
+        for (var cause = throwable; cause != null; cause = cause.getCause()) {
             if (type.isInstance(cause)) {
                 return true;
             }
@@ -342,8 +354,8 @@ public class ScrapeTest {
     }
 
     private static String messages(Throwable throwable) {
-        StringBuilder result = new StringBuilder();
-        for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
+        var result = new StringBuilder();
+        for (var cause = throwable; cause != null; cause = cause.getCause()) {
             result.append(cause.getMessage()).append('\n');
         }
         return result.toString();

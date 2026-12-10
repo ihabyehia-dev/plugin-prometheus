@@ -208,8 +208,15 @@ public class Scrape extends Task implements RunnableTask<Scrape.Output> {
         if (this.options != null && this.options.getLogs() != null && this.options.getLogs().length > 0) {
             throw new IllegalArgumentException("HTTP request and response logging is not supported by Scrape; remove options.logs");
         }
-        var configuration = this.options != null ? this.options.toBuilder() : HttpConfiguration.builder();
-        // Only an explicitly true value may disable certificate verification.
+        var configuration = HttpConfiguration.builder();
+        if (this.options != null) {
+            // Kestra 1.3's legacy setters can overwrite proxy and auth when toBuilder copies the configuration.
+            configuration = this.options.toBuilder()
+                .proxy(this.options.getProxy())
+                .auth(null)
+                .logs(null);
+        }
+        // Core HttpClient trusts all certificates when insecureTrustAllCertificates is set, even to false.
         if (this.options != null && this.options.getSsl() != null) {
             var insecure = this.options.getSsl().getInsecureTrustAllCertificates();
             if (insecure == null || !runContext.render(insecure).as(Boolean.class).orElse(false)) {

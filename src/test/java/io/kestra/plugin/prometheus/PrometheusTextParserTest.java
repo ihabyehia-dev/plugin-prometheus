@@ -11,8 +11,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PrometheusTextParserTest {
     private static List<PrometheusTextParser.Sample> parse(String body) throws Exception {
-        List<PrometheusTextParser.Sample> samples = new ArrayList<>();
-        long count = PrometheusTextParser.parse(new StringReader(body), null, 100, samples::add);
+        var samples = new ArrayList<PrometheusTextParser.Sample>();
+        var count = PrometheusTextParser.parse(new StringReader(body), null, 100, samples::add);
         assertEquals(count, samples.size());
         return samples;
     }
@@ -98,7 +98,7 @@ class PrometheusTextParserTest {
 
     @Test
     void prefixIsLiteralAndSampleLimitCountsFilteredSamples() throws Exception {
-        List<PrometheusTextParser.Sample> samples = new ArrayList<>();
+        var samples = new ArrayList<PrometheusTextParser.Sample>();
         assertEquals(2, PrometheusTextParser.parse(new StringReader("keep_a 1\nskip 2\nkeep_b 3\n"), "keep_", 3, samples::add));
         assertEquals(List.of("keep_a", "keep_b"), samples.stream().map(PrometheusTextParser.Sample::name).toList());
         assertEquals(0, PrometheusTextParser.parse(new StringReader("other 1\n"), "keep_", 1, ignored -> fail("unexpected match")));
@@ -114,10 +114,10 @@ class PrometheusTextParserTest {
 
     @Test
     void rejectsEmptyAndMalformedInputWithLineNumbers() {
-        for (String body : List.of("", "# comment\n\n")) {
+        for (var body : List.of("", "# comment\n\n")) {
             assertTrue(assertThrows(IllegalArgumentException.class, () -> parse(body)).getMessage().contains("no samples"));
         }
-        for (String invalid : List.of("m invalid", "m{a=\"bad} 1", "m{a=\"1\",a=\"2\"} 1", "m 1 9223372036854775808", "m 1 3 extra", "m{a=\"\\q\"} 1", "m 1e999")) {
+        for (var invalid : List.of("m invalid", "m{a=\"bad} 1", "m{a=\"1\",a=\"2\"} 1", "m 1 9223372036854775808", "m 1 3 extra", "m{a=\"\\q\"} 1", "m 1e999")) {
             var error = assertThrows(IllegalArgumentException.class, () -> parse("ok 1\n" + invalid + "\n"));
             assertTrue(error.getMessage().contains("line 2"));
             assertFalse(error.getMessage().contains(invalid));
@@ -126,7 +126,7 @@ class PrometheusTextParserTest {
 
     @Test
     void rejectsDuplicateAndUnknownMetadataAndOversizedLines() {
-        for (String body : List.of("# TYPE m gauge\n# TYPE m counter\nm 1\n", "# TYPE m bogus\nm 1\n", "# HELP m a\n# HELP m b\nm 1\n")) {
+        for (var body : List.of("# TYPE m gauge\n# TYPE m counter\nm 1\n", "# TYPE m bogus\nm 1\n", "# HELP m a\n# HELP m b\nm 1\n")) {
             assertThrows(IllegalArgumentException.class, () -> parse(body));
         }
         assertTrue(assertThrows(IllegalArgumentException.class, () -> parse("# " + "a".repeat(1024 * 1024) + "\n")).getMessage().contains("line exceeds"));
@@ -134,8 +134,8 @@ class PrometheusTextParserTest {
 
     @Test
     void rejectsOversizedResponseEvenWhenItContainsOnlyComments() {
-        String line = "# " + "a".repeat(1021) + "\n";
-        String body = line.repeat(32 * 1024 + 1);
+        var line = "# " + "a".repeat(1021) + "\n";
+        var body = line.repeat(32 * 1024 + 1);
         var failure = assertThrows(IllegalArgumentException.class, () -> parse(body));
         assertTrue(failure.getMessage().contains("response exceeds"));
     }
@@ -155,7 +155,7 @@ class PrometheusTextParserTest {
 
     @Test
     void rejectsLateMetadataAndTruncatedExposition() {
-        for (String body : List.of(
+        for (var body : List.of(
             "m 1\n# TYPE m gauge\n",
             "m 1\n# HELP m docs\n",
             "m_bucket{le=\"1\"} 1\n# TYPE m histogram\n",
@@ -171,11 +171,11 @@ class PrometheusTextParserTest {
 
     @Test
     void boundsRepeatedHelpOnlyForEmittedRecords() throws Exception {
-        String help = "a".repeat(512 * 1024);
+        var help = "a".repeat(512 * 1024);
         var sample = new PrometheusTextParser.Sample("m", PrometheusTextParser.MetricType.GAUGE, Map.of(), 1, null, help);
-        List<PrometheusTextParser.Sample> emitted = new ArrayList<>();
+        var emitted = new ArrayList<PrometheusTextParser.Sample>();
         var output = PrometheusTextParser.boundedOutput(emitted::add);
-        for (int i = 0; i < 128; i++) {
+        for (var i = 0; i < 128; i++) {
             output.accept(sample);
         }
         assertEquals(128, emitted.size());
