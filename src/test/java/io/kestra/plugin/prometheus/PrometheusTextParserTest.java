@@ -90,6 +90,13 @@ class PrometheusTextParserTest {
     }
 
     @Test
+    void preservesLabelOrderAndImmutability() throws Exception {
+        var sample = parse("m{zeta=\"1\",method=\"GET\",alpha=\"2\",code=\"200\"} 1\n").getFirst();
+        assertEquals(List.of("zeta", "method", "alpha", "code"), new ArrayList<>(sample.labels().keySet()));
+        assertThrows(UnsupportedOperationException.class, () -> sample.labels().put("extra", "value"));
+    }
+
+    @Test
     void prefixIsLiteralAndSampleLimitCountsFilteredSamples() throws Exception {
         List<PrometheusTextParser.Sample> samples = new ArrayList<>();
         assertEquals(2, PrometheusTextParser.parse(new StringReader("keep_a 1\nskip 2\nkeep_b 3\n"), "keep_", 3, samples::add));
@@ -100,7 +107,9 @@ class PrometheusTextParserTest {
             () -> PrometheusTextParser.parse(new StringReader("a 1\nb 2\n"), "keep_", 1, ignored -> fail("unexpected match"))
         );
         assertTrue(error.getMessage().contains("line 2"));
-        assertTrue(error.getMessage().contains("sample limit"));
+        assertTrue(error.getMessage().contains("Sample limit of 1 exceeded"));
+        assertTrue(error.getMessage().contains("including filtered samples"));
+        assertFalse(error.getMessage().contains("Invalid Prometheus exposition"));
     }
 
     @Test

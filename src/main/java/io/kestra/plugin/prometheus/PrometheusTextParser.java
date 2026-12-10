@@ -3,6 +3,7 @@ package io.kestra.plugin.prometheus;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.Reader;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -28,7 +29,7 @@ final class PrometheusTextParser {
 
     record Sample(String name, MetricType type, Map<String, String> labels, double value, Long timestamp, String help) {
         Map<String, Object> asMap() {
-            Map<String, Object> record = new LinkedHashMap<>();
+            var record = new LinkedHashMap<String, Object>();
             record.put("name", name);
             record.put("type", type.name());
             record.put("labels", labels);
@@ -74,14 +75,14 @@ final class PrometheusTextParser {
     }
 
     private long read(Reader input, String prefix, int maxSamples, SampleConsumer consumer) throws IOException {
-        BufferedReader reader = new BufferedReader(input);
-        int lineNumber = 0;
-        long seen = 0;
-        long matched = 0;
+        var reader = new BufferedReader(input);
+        var lineNumber = 0;
+        var seen = 0L;
+        var matched = 0L;
         String line;
         while ((line = readLine(reader, lineNumber + 1)) != null) {
             lineNumber++;
-            String trimmed = line.strip();
+            var trimmed = line.strip();
             if (trimmed.isEmpty()) {
                 continue;
             }
@@ -89,9 +90,11 @@ final class PrometheusTextParser {
                 metadata(trimmed.substring(1), lineNumber);
                 continue;
             }
-            Sample sample = sample(trimmed, lineNumber);
+            var sample = sample(trimmed, lineNumber);
             if (++seen > maxSamples) {
-                throw invalid(lineNumber, "sample limit exceeded (including filtered samples); increase maxSamples or reduce exporter metrics");
+                throw new IllegalArgumentException(
+                    "Sample limit of " + maxSamples + " exceeded at line " + lineNumber + " (including filtered samples); increase maxSamples or reduce exporter metrics"
+                );
             }
             if (prefix == null || sample.name().startsWith(prefix)) {
                 consumer.accept(sample);
@@ -106,7 +109,7 @@ final class PrometheusTextParser {
 
     // Bound the line before allocating it, including lines containing only metadata.
     private String readLine(BufferedReader reader, int lineNumber) throws IOException {
-        StringBuilder line = new StringBuilder();
+        var line = new StringBuilder();
         int c;
         while ((c = reader.read()) != -1) {
             if (++characters > MAX_RESPONSE_CHARS) {
@@ -127,14 +130,14 @@ final class PrometheusTextParser {
     }
 
     private void metadata(String line, int lineNumber) {
-        Cursor cursor = new Cursor(line, lineNumber);
+        var cursor = new Cursor(line, lineNumber);
         cursor.space();
-        String directive = cursor.token();
+        var directive = cursor.token();
         if (!directive.equals("HELP") && !directive.equals("TYPE")) {
             return;
         }
         cursor.space();
-        String name = cursor.name(true);
+        var name = cursor.name(true);
         if (directive.equals("HELP")) {
             if (!cursor.end()) {
                 cursor.requireSpace("expected whitespace before HELP text");
@@ -147,7 +150,7 @@ final class PrometheusTextParser {
             }
         } else {
             cursor.requireSpace("expected a metric type");
-            String type = cursor.token();
+            var type = cursor.token();
             cursor.space();
             if (!cursor.end()) {
                 throw invalid(lineNumber, "TYPE must contain exactly one metric type");
@@ -180,15 +183,15 @@ final class PrometheusTextParser {
     }
 
     private Sample sample(String line, int lineNumber) {
-        Cursor cursor = new Cursor(line, lineNumber);
-        String name = cursor.peek('{') ? null : cursor.identifier(true);
-        boolean separated = cursor.space();
-        Map<String, String> labels = new LinkedHashMap<>();
+        var cursor = new Cursor(line, lineNumber);
+        var name = cursor.peek('{') ? null : cursor.identifier(true);
+        var separated = cursor.space();
+        var labels = new LinkedHashMap<String, String>();
         if (cursor.take('{')) {
             cursor.space();
             while (!cursor.take('}')) {
-                boolean quoted = cursor.peek('"');
-                String key = cursor.name(false);
+                var quoted = cursor.peek('"');
+                var key = cursor.name(false);
                 cursor.space();
                 if (name == null && quoted && !cursor.peek('=')) {
                     name = key;
@@ -197,7 +200,7 @@ final class PrometheusTextParser {
                         throw invalid(lineNumber, "expected '=' after a label name");
                     }
                     cursor.space();
-                    String value = cursor.quoted();
+                    var value = cursor.quoted();
                     if (labels.putIfAbsent(key, value) != null) {
                         throw invalid(lineNumber, "duplicate label; use unique label names");
                     }
@@ -221,7 +224,7 @@ final class PrometheusTextParser {
         if (!separated) {
             throw invalid(lineNumber, "expected whitespace before the sample value");
         }
-        double value = number(cursor.token(), lineNumber);
+        var value = number(cursor.token(), lineNumber);
         cursor.space();
         Long timestamp = null;
         if (!cursor.end()) {
@@ -235,11 +238,11 @@ final class PrometheusTextParser {
         if (!cursor.end()) {
             throw invalid(lineNumber, "unexpected tokens after timestamp");
         }
-        String family = family(name);
+        var family = family(name);
         seenNames.add(name);
         seenNames.add(family);
         return new Sample(
-            name, types.getOrDefault(family, MetricType.UNTYPED), Map.copyOf(labels), value, timestamp,
+            name, types.getOrDefault(family, MetricType.UNTYPED), Collections.unmodifiableMap(labels), value, timestamp,
             helps.getOrDefault(name, helps.get(family))
         );
     }
@@ -248,10 +251,10 @@ final class PrometheusTextParser {
         if (types.containsKey(name)) {
             return name;
         }
-        for (String suffix : new String[] { "_bucket", "_sum", "_count" }) {
+        for (var suffix : new String[] { "_bucket", "_sum", "_count" }) {
             if (name.endsWith(suffix)) {
-                String base = name.substring(0, name.length() - suffix.length());
-                MetricType type = types.get(base);
+                var base = name.substring(0, name.length() - suffix.length());
+                var type = types.get(base);
                 if (type == MetricType.HISTOGRAM || (!suffix.equals("_bucket") && type == MetricType.SUMMARY)) {
                     return base;
                 }
@@ -284,9 +287,9 @@ final class PrometheusTextParser {
     }
 
     private static String unescapeHelp(String text, int lineNumber) {
-        StringBuilder result = new StringBuilder();
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
+        var result = new StringBuilder();
+        for (var i = 0; i < text.length(); i++) {
+            var c = text.charAt(i);
             if (c == '\\') {
                 if (++i == text.length()) {
                     throw invalid(lineNumber, "incomplete HELP escape");
@@ -340,7 +343,7 @@ final class PrometheusTextParser {
         }
 
         private boolean space() {
-            int start = position;
+            var start = position;
             while (!end() && (peek(' ') || peek('\t'))) {
                 position++;
             }
@@ -358,7 +361,7 @@ final class PrometheusTextParser {
         }
 
         private String token() {
-            int start = position;
+            var start = position;
             while (!end() && !peek(' ') && !peek('\t')) {
                 position++;
             }
@@ -366,7 +369,7 @@ final class PrometheusTextParser {
         }
 
         private String name(boolean metric) {
-            String name = peek('"') ? quoted() : identifier(metric);
+            var name = peek('"') ? quoted() : identifier(metric);
             if (name.isEmpty()) {
                 throw invalid(line, "empty metric or label name");
             }
@@ -374,7 +377,7 @@ final class PrometheusTextParser {
         }
 
         private String identifier(boolean metric) {
-            int start = position;
+            var start = position;
             if (end() || !identifierChar(text.charAt(position), metric, false)) {
                 throw invalid(line, "expected a metric or label name");
             }
@@ -394,9 +397,9 @@ final class PrometheusTextParser {
             if (!take('"')) {
                 throw invalid(line, "expected a double-quoted label value");
             }
-            StringBuilder value = new StringBuilder();
+            var value = new StringBuilder();
             while (!end()) {
-                char c = text.charAt(position++);
+                var c = text.charAt(position++);
                 if (c == '"') {
                     return value.toString();
                 }

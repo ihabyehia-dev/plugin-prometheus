@@ -1,18 +1,29 @@
 package io.kestra.plugin.prometheus;
 
 import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.SocketTimeoutException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
+import com.sun.net.httpserver.HttpServer;
 
+import io.kestra.core.http.client.configurations.BasicAuthConfiguration;
+import io.kestra.core.http.client.configurations.HttpConfiguration;
+import io.kestra.core.http.client.configurations.ProxyConfiguration;
+import io.kestra.core.http.client.configurations.SslOptions;
+import io.kestra.core.http.client.configurations.TimeoutConfiguration;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.common.FetchType;
@@ -126,8 +137,74 @@ public class ScrapeTest {
     }
 
     @Test
+    void rejectsBlankBearerTokenBeforeMakingRequest() {
+        for (var token : List.of("", "   ")) {
+            var failure = assertThrows(IllegalArgumentException.class, () -> task().bearerToken(Property.ofValue(token)).build().run(runContextFactory.of()));
+            assertTrue(failure.getMessage().contains("bearerToken rendered to an empty value"));
+        }
+        server.verify(0, getRequestedFor(urlEqualTo("/metrics")));
+    }
+
+    @Test
+    void honorsHttpProxyOptions() throws Exception {
+        var proxy = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var requested = new AtomicReference<URI>();
+        proxy.createContext("/metrics", exchange ->
+        {
+            try (exchange) {
+                requested.set(exchange.getRequestURI());
+                var body = "m 1\n".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/plain; version=0.0.4");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        proxy.start();
+        try {
+            var target = "http://127.0.0.1:1/metrics";
+            var configuration = HttpConfiguration.builder()
+                .proxy(
+                    ProxyConfiguration.builder()
+                        .type(Property.ofValue(Proxy.Type.HTTP))
+                        .address(Property.ofValue("127.0.0.1"))
+                        .port(Property.ofValue(proxy.getAddress().getPort()))
+                        .build()
+                )
+                .build();
+            var output = Scrape.builder().url(Property.ofValue(target)).options(configuration).build().run(runContextFactory.of());
+            assertEquals(1, output.getCount());
+            assertEquals(URI.create(target), requested.get());
+        } finally {
+            proxy.stop(0);
+        }
+    }
+
+    @Test
+    void onlyExplicitTrueDisablesCertificateVerification() throws Exception {
+        var httpsServer = new WireMockServer(options().dynamicPort().dynamicHttpsPort());
+        httpsServer.start();
+        try {
+            httpsServer.stubFor(get(urlEqualTo("/metrics")).willReturn(ok("m 1\n")));
+            var httpsTask = Scrape.builder().url(Property.ofValue("https://localhost:" + httpsServer.httpsPort() + "/metrics"));
+            var secure = HttpConfiguration.builder().ssl(SslOptions.builder().insecureTrustAllCertificates(Property.ofValue(false)).build()).build();
+            assertThrows(Exception.class, () -> httpsTask.options(secure).build().run(runContextFactory.of()));
+            var insecure = secure.toBuilder().ssl(SslOptions.builder().insecureTrustAllCertificates(Property.ofValue(true)).build()).build();
+            assertEquals(1, httpsTask.options(insecure).build().run(runContextFactory.of()).getCount());
+            httpsServer.verify(1, getRequestedFor(urlEqualTo("/metrics")));
+        } finally {
+            httpsServer.stop();
+        }
+    }
+
+    @Test
     void rejectsInvalidOptionsBeforeMakingRequest() {
         for (Scrape invalid : List.of(
+            task().options(
+                HttpConfiguration.builder()
+                    .auth(BasicAuthConfiguration.builder().username(Property.ofValue("user")).password(Property.ofValue("pass")).build())
+                    .build()
+            ).build(),
+            task().options(HttpConfiguration.builder().logs(new HttpConfiguration.LoggingType[] { HttpConfiguration.LoggingType.REQUEST_HEADERS }).build()).build(),
             task().requestTimeout(Property.ofValue(Duration.ZERO)).build(),
             task().maxSamples(Property.ofValue(0)).build(),
             task().maxSamples(Property.ofValue(1_000_001)).build(),
@@ -165,8 +242,14 @@ public class ScrapeTest {
         server.resetAll();
         server.stubFor(get(urlEqualTo("/metrics")).willReturn(aResponse().withStatus(302).withHeader("Location", server.baseUrl() + "/redirect")));
         server.stubFor(get(urlEqualTo("/redirect")).willReturn(ok("other 1\n")));
-        var redirect = assertThrows(Exception.class, () -> task().bearerToken(Property.ofValue("test-token")).build().run(runContextFactory.of()));
+        var configuration = HttpConfiguration.builder()
+            .followRedirects(Property.ofValue(true))
+            .allowFailed(Property.ofValue(false))
+            .allowedResponseCodes(Property.ofValue(List.of(200)))
+            .build();
+        var redirect = assertThrows(Exception.class, () -> task().options(configuration).bearerToken(Property.ofValue("test-token")).build().run(runContextFactory.of()));
         assertTrue(messages(redirect).contains("HTTP 302"));
+        assertTrue(messages(redirect).contains("redirects are not followed; use the final exporter URL"));
         server.verify(0, getRequestedFor(urlEqualTo("/redirect")));
     }
 
@@ -185,7 +268,10 @@ public class ScrapeTest {
     @Test
     void honorsReadIdleTimeout() {
         server.stubFor(get(urlEqualTo("/metrics")).willReturn(ok("m 1\n").withFixedDelay(3000)));
-        var failure = assertThrows(Exception.class, () -> task().requestTimeout(Property.ofValue(Duration.ofSeconds(1))).build().run(runContextFactory.of()));
+        var configuration = HttpConfiguration.builder()
+            .timeout(TimeoutConfiguration.builder().readIdleTimeout(Property.ofValue(Duration.ofSeconds(30))).build())
+            .build();
+        var failure = assertThrows(Exception.class, () -> task().options(configuration).requestTimeout(Property.ofValue(Duration.ofSeconds(1))).build().run(runContextFactory.of()));
         assertTrue(hasCause(failure, SocketTimeoutException.class), messages(failure));
         server.verify(getRequestedFor(urlEqualTo("/metrics")));
     }
@@ -201,6 +287,7 @@ public class ScrapeTest {
             Exception.class, () -> task().maxSamples(Property.ofValue(1))
                 .namePrefix(Property.ofValue("missing_")).build().run(runContextFactory.of())
         );
+        assertTrue(messages(failure).contains("Sample limit of 1 exceeded at line 2"));
         assertTrue(messages(failure).contains("including filtered samples"));
     }
 

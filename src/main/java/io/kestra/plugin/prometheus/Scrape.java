@@ -4,14 +4,12 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,7 +45,9 @@ import lombok.experimental.SuperBuilder;
 @NoArgsConstructor
 @Schema(
     title = "Scrape metrics from a Prometheus exporter",
-    description = "Fetch a Prometheus text exposition endpoint and return or store its samples. The default STORE mode writes samples to internal storage without retaining the entire result in task outputs."
+    description = """
+        Fetch a Prometheus text exposition endpoint and return or store its samples. The default STORE mode writes samples to internal storage without retaining the entire result in task outputs.
+        """
 )
 @Plugin(
     examples = {
@@ -90,13 +90,20 @@ import lombok.experimental.SuperBuilder;
 )
 public class Scrape extends Task implements RunnableTask<Scrape.Output> {
     @NotNull
-    @Schema(title = "Exporter URL", description = "Complete HTTP(S) URL of the Prometheus text exposition endpoint, normally ending in /metrics. Redirects are not followed.")
+    @Schema(
+        title = "Exporter URL",
+        description = """
+            Complete HTTP(S) URL of the Prometheus text exposition endpoint, normally ending in /metrics. Redirects are not followed.
+            """
+    )
     @PluginProperty(group = "main")
     private Property<String> url;
 
     @Schema(
         title = "HTTP headers",
-        description = "Additional request headers, with unique case-insensitive names. Accept is set by the task to Prometheus text format 0.0.4. Use Kestra secrets for sensitive values."
+        description = """
+            Additional request headers, with unique case-insensitive names. Accept is set by the task to Prometheus text format 0.0.4. Use Kestra secrets for sensitive values.
+            """
     )
     @PluginProperty(group = "connection", secret = true)
     @ToString.Exclude
@@ -112,30 +119,61 @@ public class Scrape extends Task implements RunnableTask<Scrape.Output> {
     @ToString.Exclude
     private Property<String> password;
 
-    @Schema(title = "Bearer token", description = "Alternative to basic authentication or a custom Authorization header.")
+    @Schema(
+        title = "Bearer token",
+        description = """
+            Alternative to basic authentication or a custom Authorization header.
+            """
+    )
     @PluginProperty(group = "connection", secret = true)
     @ToString.Exclude
     private Property<String> bearerToken;
 
     @Schema(
-        title = "HTTP timeout", description = "Connection and read-idle timeout, defaults to PT30S, between 1 second and 5 minutes. The inherited task timeout can bound the entire execution."
+        title = "HTTP client options",
+        description = """
+            Configure HTTP client settings such as TLS and proxy. The task controls requestTimeout, redirects and response status handling.
+            Configure authentication with username/password, bearerToken or headers instead of options.auth. HTTP request and response logging is not supported.
+            """
+    )
+    @PluginProperty(group = "advanced")
+    @ToString.Exclude
+    private HttpConfiguration options;
+
+    @Schema(
+        title = "HTTP timeout",
+        description = """
+            Connection and read-idle timeout, defaults to PT30S, between 1 second and 5 minutes. The inherited task timeout can bound the entire execution.
+            """
     )
     @PluginProperty(group = "advanced")
     @Builder.Default
     private Property<Duration> requestTimeout = Property.ofValue(Duration.ofSeconds(30));
 
-    @Schema(title = "Maximum samples", description = "Maximum number of samples parsed, including filtered samples; defaults to 100,000; between 1 and 1,000,000.")
+    @Schema(
+        title = "Maximum samples",
+        description = """
+            Maximum number of samples parsed, including filtered samples; defaults to 100,000; between 1 and 1,000,000.
+            """
+    )
     @PluginProperty(group = "advanced")
     @Builder.Default
     private Property<Integer> maxSamples = Property.ofValue(100_000);
 
-    @Schema(title = "Metric name prefix", description = "Optional literal prefix used to retain matching metric names.")
+    @Schema(
+        title = "Metric name prefix",
+        description = """
+            Optional literal prefix used to retain matching metric names.
+            """
+    )
     @PluginProperty(group = "processing")
     private Property<String> namePrefix;
 
     @Schema(
         title = "Fetch behavior",
-        description = "STORE (default) writes samples to internal storage; FETCH returns all matching samples; FETCH_ONE returns the first matching sample. Count is the total matching samples in every mode."
+        description = """
+            STORE (default) writes samples to internal storage; FETCH returns all matching samples; FETCH_ONE returns the first matching sample. Count is the total matching samples in every mode.
+            """
     )
     @PluginProperty(group = "processing")
     @Builder.Default
@@ -146,38 +184,53 @@ public class Scrape extends Task implements RunnableTask<Scrape.Output> {
         if (this.url == null) {
             throw new IllegalArgumentException("url is required");
         }
-        String rUrl = runContext.render(this.url).as(String.class)
+        var rUrl = runContext.render(this.url).as(String.class)
             .filter(value -> !value.isBlank())
             .orElseThrow(() -> new IllegalArgumentException("url is required"));
-        URI endpoint = endpoint(rUrl);
-        Duration rRequestTimeout = runContext.render(this.requestTimeout).as(Duration.class).orElse(Duration.ofSeconds(30));
+        var endpoint = endpoint(rUrl);
+        var rRequestTimeout = runContext.render(this.requestTimeout).as(Duration.class).orElse(Duration.ofSeconds(30));
         if (rRequestTimeout.compareTo(Duration.ofSeconds(1)) < 0 || rRequestTimeout.compareTo(Duration.ofMinutes(5)) > 0) {
             throw new IllegalArgumentException("requestTimeout must be between 1 second and 5 minutes");
         }
-        int rMaxSamples = runContext.render(this.maxSamples).as(Integer.class).orElse(100_000);
+        var rMaxSamples = runContext.render(this.maxSamples).as(Integer.class).orElse(100_000);
         if (rMaxSamples < 1 || rMaxSamples > 1_000_000) {
             throw new IllegalArgumentException("maxSamples must be between 1 and 1000000");
         }
-        FetchType rFetchType = runContext.render(this.fetchType).as(FetchType.class).orElse(FetchType.STORE);
+        var rFetchType = runContext.render(this.fetchType).as(FetchType.class).orElse(FetchType.STORE);
         if (rFetchType == FetchType.NONE) {
             throw new IllegalArgumentException("Scrape supports STORE, FETCH and FETCH_ONE");
         }
-        String rNamePrefix = this.namePrefix == null ? null : runContext.render(this.namePrefix).as(String.class).orElse(null);
+        var rNamePrefix = this.namePrefix == null ? null : runContext.render(this.namePrefix).as(String.class).orElse(null);
 
-        var configuration = HttpConfiguration.builder()
+        if (this.options != null && this.options.getAuth() != null) {
+            throw new IllegalArgumentException("Use username/password, bearerToken or an Authorization header instead of options.auth");
+        }
+        if (this.options != null && this.options.getLogs() != null && this.options.getLogs().length > 0) {
+            throw new IllegalArgumentException("HTTP request and response logging is not supported by Scrape; remove options.logs");
+        }
+        var configuration = this.options != null ? this.options.toBuilder() : HttpConfiguration.builder();
+        // Only an explicitly true value may disable certificate verification.
+        if (this.options != null && this.options.getSsl() != null) {
+            var insecure = this.options.getSsl().getInsecureTrustAllCertificates();
+            if (insecure == null || !runContext.render(insecure).as(Boolean.class).orElse(false)) {
+                configuration.ssl(null);
+            }
+        }
+        configuration
             .timeout(
                 TimeoutConfiguration.builder()
                     .connectTimeout(Property.ofValue(rRequestTimeout))
                     .readIdleTimeout(Property.ofValue(rRequestTimeout))
                     .build()
             )
+            .allowedResponseCodes(null)
             .allowFailed(Property.ofValue(true))
             // Avoid forwarding authentication headers to a redirect target.
             .followRedirects(Property.ofValue(false));
 
-        Map<String, String> requestHeaders = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        var requestHeaders = new TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER);
         if (this.headers != null) {
-            Map<String, String> rHeaders = runContext.render(this.headers).asMap(String.class, String.class);
+            var rHeaders = runContext.render(this.headers).asMap(String.class, String.class);
             rHeaders.forEach((name, value) ->
             {
                 if (requestHeaders.containsKey(name)) {
@@ -187,8 +240,8 @@ public class Scrape extends Task implements RunnableTask<Scrape.Output> {
             });
         }
         requestHeaders.put("Accept", "text/plain; version=0.0.4");
-        boolean basic = this.username != null || this.password != null;
-        boolean bearer = this.bearerToken != null;
+        var basic = this.username != null || this.password != null;
+        var bearer = this.bearerToken != null;
         if (basic && (this.username == null || this.password == null)) {
             throw new IllegalArgumentException("Set both username and password for basic authentication");
         }
@@ -204,13 +257,15 @@ public class Scrape extends Task implements RunnableTask<Scrape.Output> {
             );
         }
         if (bearer) {
-            String rBearerToken = runContext.render(this.bearerToken).as(String.class).orElseThrow();
+            var rBearerToken = runContext.render(this.bearerToken).as(String.class)
+                .filter(value -> !value.isBlank())
+                .orElseThrow(() -> new IllegalArgumentException("bearerToken rendered to an empty value; check the secret or expression it references"));
             requestHeaders.put("Authorization", "Bearer " + rBearerToken);
         }
         var request = HttpRequest.builder().uri(endpoint).method("GET");
         requestHeaders.forEach(request::addHeader);
-        AtomicReference<Output> result = new AtomicReference<>();
-        try (HttpClient client = new HttpClient(runContext, configuration.build())) {
+        var result = new AtomicReference<Output>();
+        try (var client = new HttpClient(runContext, configuration.build())) {
             // Consume the response while the HTTP client owns the stream.
             client.request(request.build(), response ->
             {
@@ -241,7 +296,10 @@ public class Scrape extends Task implements RunnableTask<Scrape.Output> {
     }
 
     private Output readResponse(RunContext runContext, HttpResponse<InputStream> response, FetchType mode, String prefix, int limit) throws IOException {
-        int status = response.getStatus().getCode();
+        var status = response.getStatus().getCode();
+        if (status >= 300 && status < 400) {
+            throw new IllegalArgumentException("Prometheus scrape failed with HTTP " + status + "; redirects are not followed; use the final exporter URL");
+        }
         if (status < 200 || status >= 300) {
             throw new IllegalArgumentException("Prometheus scrape failed with HTTP " + status + "; check the endpoint and its authentication");
         }
@@ -265,24 +323,24 @@ public class Scrape extends Task implements RunnableTask<Scrape.Output> {
             )
         ) {
             if (mode == FetchType.STORE) {
-                Path file = runContext.workingDir().createTempFile(".ion");
+                var file = runContext.workingDir().createTempFile(".ion");
                 long count;
-                try (OutputStream output = new BufferedOutputStream(Files.newOutputStream(file), FileSerde.BUFFER_SIZE)) {
+                try (var output = new BufferedOutputStream(Files.newOutputStream(file), FileSerde.BUFFER_SIZE)) {
                     count = PrometheusTextParser.parse(reader, prefix, limit, PrometheusTextParser.boundedOutput(sample -> FileSerde.write(output, sample.asMap())));
                 }
                 // Upload only after parsing and closing the file successfully.
-                URI uri = runContext.storage().putFile(file.toFile());
+                var uri = runContext.storage().putFile(file.toFile());
                 return Output.builder().uri(uri).count(count).build();
             }
-            List<Map<String, Object>> samples = new ArrayList<>();
+            var samples = new ArrayList<Map<String, Object>>();
             var emit = PrometheusTextParser.boundedOutput(sample -> samples.add(sample.asMap()));
-            long count = PrometheusTextParser.parse(reader, prefix, limit, sample ->
+            var count = PrometheusTextParser.parse(reader, prefix, limit, sample ->
             {
                 if (mode == FetchType.FETCH || samples.isEmpty()) {
                     emit.accept(sample);
                 }
             });
-            Output.OutputBuilder output = Output.builder().count(count);
+            var output = Output.builder().count(count);
             if (mode == FetchType.FETCH) {
                 output.samples(samples);
             } else if (!samples.isEmpty()) {
@@ -302,14 +360,26 @@ public class Scrape extends Task implements RunnableTask<Scrape.Output> {
 
         @Schema(
             title = "URI of the stored samples",
-            description = "Only set in STORE mode. Each Ion record contains name, type, labels, numeric value (including NaN and infinities), and optional timestamp (milliseconds) and help."
+            description = """
+                Only set in STORE mode. Each Ion record contains name, type, labels, numeric value (including NaN and infinities), and optional timestamp (milliseconds) and help.
+                """
         )
         private URI uri;
 
-        @Schema(title = "Matching samples", description = "Only set in FETCH mode.")
+        @Schema(
+            title = "Matching samples",
+            description = """
+                Only set in FETCH mode.
+                """
+        )
         private List<Map<String, Object>> samples;
 
-        @Schema(title = "First matching sample", description = "Only set in FETCH_ONE mode when a sample matches; count still reports all matching samples.")
+        @Schema(
+            title = "First matching sample",
+            description = """
+                Only set in FETCH_ONE mode when a sample matches; count still reports all matching samples.
+                """
+        )
         private Map<String, Object> sample;
     }
 }
